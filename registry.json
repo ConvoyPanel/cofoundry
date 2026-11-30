@@ -2,7 +2,7 @@
   "schema_version": "2",
   "name": "Cofoundry Images",
   "description": "Proxmox VM disk images built with Cofoundry",
-  "generated_at": "2026-11-23T17:25:29.444Z",
+  "generated_at": "2026-11-30T17:53:33.671Z",
   "groups": [
     {
       "id": "almalinux",
@@ -90,12 +90,12 @@
           "disks": [
             {
               "role": "system",
-              "sha256": "1f5487fba0e6736a0ab75622fce520df231ba7a548f5d68a15313df5a3a352a1",
+              "sha256": "d714b1646aaac83453b3a422f3a9a09985a3665be985b9cb48b89c9d83f215c5",
               "slot": "scsi0",
               "format": "qcow2",
-              "file": "almalinux-9-amd64-1f5487fba0e6736a0ab75622fce520df231ba7a548f5d68a15313df5a3a352a1.qcow2",
-              "url": "https://cofoundry.cdn.convoypanel.com/images/almalinux/almalinux-9-amd64/1f5487fba0e6736a0ab75622fce520df231ba7a548f5d68a15313df5a3a352a1.qcow2",
-              "size": 436666368,
+              "file": "almalinux-9-amd64-d714b1646aaac83453b3a422f3a9a09985a3665be985b9cb48b89c9d83f215c5.qcow2",
+              "url": "https://cofoundry.cdn.convoypanel.com/images/almalinux/almalinux-9-amd64/d714b1646aaac83453b3a422f3a9a09985a3665be985b9cb48b89c9d83f215c5.qcow2",
+              "size": 436928512,
               "virtual_size": "5G",
               "options": {
                 "discard": "on",
@@ -106,7 +106,7 @@
           "display": "AlmaLinux 9",
           "arch": "amd64",
           "suggested_vmid": 6001,
-          "built_at": "2026-11-20T15:40:44Z",
+          "built_at": "2026-11-30T17:47:31Z",
           "hardware": {
             "agent": 1,
             "bios": "seabios",
