@@ -7,6 +7,7 @@ import type { CheckContext, GuestCheck } from '@/verify/checks/types.ts'
 import { checksForPhase, renderScript } from '@/verify/checks/types.ts'
 import { linuxSuite, sshKeyBody } from '@/verify/checks/linux.ts'
 import { windowsSuite } from '@/verify/checks/windows.ts'
+import { verifyWindowsStaticNetwork } from '@/verify/clone.ts'
 import { bashPath } from './bash-path.ts'
 import {
     isWindowsRecipe,
@@ -299,6 +300,31 @@ describe('windows checks', () => {
         expect(script).toContain("plugin '[^']+' failed with error")
     })
 
+    test('static-network-applied asserts every half of the dual-stack config', () => {
+        // Stock Cloudbase-Init applied only the IPv6 half; the clone kept IPv4
+        // on DHCP. The address must be Manual, not merely present: a DHCP lease
+        // for the same address would otherwise pass.
+        const check = windowsSuite.checks.find(
+            c => c.id === 'static-network-applied'
+        )!
+        expect(check.phase).toBe('post-reboot')
+        const script = renderScript(check, {
+            ...ctx,
+            staticNetwork: verifyWindowsStaticNetwork(9500),
+        })
+        for (const want of [
+            '198.18.37.30',
+            'fd5e:cf0:7e57::251c',
+            '198.18.0.1',
+            'fd5e:cf0:7e57::1',
+            '9.9.9.9',
+        ])
+            expect(script).toContain(want)
+        expect(script).toContain("$_.PrefixOrigin -eq 'Manual'")
+        // A run without a static network has nothing to assert.
+        expect(renderScript(check, ctx)).toBe('exit 0')
+    })
+
     test('shell health is judged after a logon, not before', () => {
         for (const id of ['shell-no-crashes', 'shell-session-present']) {
             expect(windowsSuite.checks.find(c => c.id === id)!.phase).toBe(
@@ -392,7 +418,10 @@ describe('windows checks', () => {
             const items = windowsSuite.checks
                 .map(check => {
                     const b64 = Buffer.from(
-                        renderScript(check, ctx),
+                        renderScript(check, {
+                            ...ctx,
+                            staticNetwork: verifyWindowsStaticNetwork(9500),
+                        }),
                         'utf8'
                     ).toString('base64')
                     return `@{id='${check.id}';b64='${b64}'}`

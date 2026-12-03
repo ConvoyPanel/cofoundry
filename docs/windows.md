@@ -20,6 +20,7 @@ reading its section reintroduces a failure that is expensive to rediscover.
 | Specialize conf runs **`MTUPlugin` only**                                  | `cloudbase-init-unattend.conf`           | Any plugin that requests a reboot aborts the specialize pass                                                                 |
 | `mtu_use_dhcp_config=false`                                                | both cloudbase-init confs                | MTUPlugin fails `WinError 10013` on 2019 (UDP/68 is held by the DHCP Client service)                                         |
 | `log_licensing_info=false`                                                 | `cloudbase-init.conf`                    | WindowsLicensingPlugin fails on every 2025 clone from build 26100.33822 (`RefreshLicenseStatus` returns "Invalid parameter") |
+| `cofoundry_networkconfig.NetworkConfigPlugin`, not the stock plugin        | `cloudbase-init.conf` / `Finalize.ps1`   | Every clone given both an IPv4 and an IPv6 address keeps IPv4 on DHCP and comes up on `169.254.x.x`                          |
 | `restart_check` tests `PackagesPending` as well as `RebootPending`         | all three `.pkr.hcl`                     | A cumulative can clear `RebootPending` and leave `PackagesPending`; Finalize then refuses at the pre-sysprep gate, ~4h in    |
 | `max_retries = 2` on every powershell provisioner                          | all three `.pkr.hcl`                     | A lost upload after a cumulative update costs the whole build instead of one provisioner                                     |
 | `<Compact>false</Compact>`                                                 | `windows-server-2025` answer file        | Deterministic phase 71 / DISM `0x80071160` during servicing                                                                  |
@@ -313,6 +314,25 @@ Cloudbase-Init **service** applies the cloud-init metadata.
   plugin still applies a KMS host, product key, or activation when one is
   configured, which is why it stays in the list. `cf verify`'s `rearm-headroom`
   runs `slmgr /dlv` itself and loses nothing.
+- **`NetworkConfigPlugin` is Cofoundry's subclass,
+  `recipes/_shared/windows/cofoundry_networkconfig.py`.** For a Windows `ostype`
+  Proxmox writes the network as Debian interfaces stanzas
+  (`openstack/content/0000` on the config drive). A NIC with an IPv4 and an IPv6
+  address gets an `inet static` and an `inet6 static` stanza under the same name.
+  Cloudbase-Init 1.1.8's parser returns one entry per stanza, with the IPv6 values
+  in the IPv4 fields, and the stock plugin keys the entries by MAC address. The
+  IPv6 entry replaces the IPv4 one, IPv4 stays on DHCP, and on a network with no
+  DHCP server the clone comes up on `169.254.x.x`. The plugin logs no error. The
+  subclass merges the two entries before the stock code runs. A single-family NIC
+  passes through unchanged. `Finalize.ps1` copies the module from the
+  `ANSWERFILES` CD into Cloudbase-Init's `site-packages` and fails the build if the
+  service's Python cannot import it. `cf verify` gives every Windows clone this
+  dual-stack shape, and `static-network-applied` checks the result after a reboot.
+
+  `qm cloudinit dump <vmid> network` does not show what a Windows guest reads: it
+  prints the Linux `configdrive2` format (nameservers under `lo`). To see the real
+  file, convert the VM's cloud-init volume to raw, loop-mount it, and read
+  `openstack/content/0000`.
 
 ### OOBE must actually complete
 
@@ -504,6 +524,7 @@ experiments was recovered after the fact.
 | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | Proxmox rejects `ostype`                                                                                | A release-derived value was invented                                                                                                                | Read the Proxmox enum: `win10` for 2019, `win11` for 2022/2025                                                                    |
 | APIPA address or unreachable WinRM                                                                      | VM is on the wrong bridge or lacks its DHCP reservation                                                                                             | Use the NAT build bridge and allocated IP/MAC slot                                                                                |
+| A clone given an IPv4 and an IPv6 address comes up on `169.254.x.x`                                     | Stock `NetworkConfigPlugin` applies only the `inet6` stanza; IPv4 stays on DHCP                                                                     | `cofoundry_networkconfig.NetworkConfigPlugin`; see "The clone's first boot"                                                       |
 | Packer waits for IP discovery                                                                           | Windows has no QEMU agent during setup                                                                                                              | Set `winrm_host` to the allocated build IP                                                                                        |
 | OVMF reports no bootable device                                                                         | Boot-from-CD keypress missed on a loaded node                                                                                                       | Keep the two-second wait and ~60-second keypress blanket                                                                          |
 | WinRM HTTP 401 during initial setup                                                                     | Basic auth or unencrypted service access not applied                                                                                                | Keep the four separate first-logon commands and exact `cmd.exe /c winrm set ... @{...="true"}` quoting                            |

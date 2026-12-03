@@ -28,6 +28,20 @@ export type GuestShell = 'sh' | 'powershell'
 export type Firmware = 'seabios' | 'ovmf'
 
 /**
+ * A clone's static network as `ipconfig0` and `nameserver` carry it. Linux
+ * clones get the IPv6 half beside IPv4 DHCP; Windows clones get both halves
+ * (src/verify/clone.ts says why).
+ */
+export interface StaticNetwork {
+    ip6: string
+    nameserver: string
+    /** IPv6 default gateway. */
+    gateway6?: string
+    /** A static IPv4 address in place of DHCP. */
+    ip4?: { address: string; prefixLength: number; gateway: string }
+}
+
+/**
  * Sentinel values verify injects through cloud-init, so checks can assert the
  * guest actually consumed them rather than merely booted.
  */
@@ -47,10 +61,10 @@ export interface CheckContext {
      */
     minRootBytes: number
     /**
-     * Linux only: the static IPv6 address and nameserver verify gives the
-     * clone beside DHCP, the way the panel configures a VM's network.
+     * The static network verify gives the clone, the way the panel configures
+     * a VM's network. See verifyStaticNetwork in src/verify/clone.ts.
      */
-    staticNetwork?: { ip6: string; nameserver: string }
+    staticNetwork?: StaticNetwork
     /**
      * The firmware the clone was started under: the profile's own, or OVMF
      * when `cf verify --firmware ovmf` moves a SeaBIOS template to UEFI with

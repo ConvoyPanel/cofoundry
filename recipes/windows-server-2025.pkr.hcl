@@ -191,6 +191,7 @@ source "proxmox-iso" "windows-server-2025" {
     cd_files = [
       "${path.root}/windows-server-2025/autounattend.xml",
       "${path.root}/_shared/CloudbaseInitSetup_x64.msi",
+      "${path.root}/_shared/windows/cofoundry_networkconfig.py",
     ]
     cd_label = "ANSWERFILES"
     unmount  = true

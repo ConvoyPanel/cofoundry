@@ -97,7 +97,11 @@ it the way a user's clone is exercised, rather than merely booting it:
    clone also gets a static IPv6 address beside DHCP and a nameserver
    (`9.9.9.9`) the build bridge never hands out, because cloud-init attaches
    a panel's nameservers only to a statically addressed interface; a DHCP-only
-   clone never exercises the path Convoy's static addresses take.
+   clone never exercises the path Convoy's static addresses take. A Windows
+   clone gets a static IPv4 address (from `198.18.0.0/15`, which nothing routes)
+   and a static IPv6 address, each with a gateway, which is what Convoy writes
+   for a server with both address families. Stock Cloudbase-Init applied only
+   the IPv6 half of that.
 2. **In-guest checks run over `qm guest exec`**, in phases: first boot, again
    after a clean reboot, and on Windows after an autologon has painted a desktop.
    The agent answering is the _entry condition_, not the result — it starts early

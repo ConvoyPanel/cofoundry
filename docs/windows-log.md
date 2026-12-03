@@ -10,6 +10,55 @@ build cycle is worth exactly as much as the fix that followed it.
 
 ---
 
+## 2026-12-03 — dual-stack clones come up on `169.254.x.x`
+
+A Convoy user reported that a Windows clone's configured IP was replaced by
+`169.254.234.23`. Reproduced on us-west with the published windows-server-2022
+template (built 2026-11-20), installed by coport as VMID 2001. The clones sat on
+a temporary bridge with no DHCP server (`cfrepro0`, `192.168.250.1/24` and
+`fd00:cf:250::1/64` on the host). Proxmox was qemu-server 9.2.14.
+
+| VMID | `ipconfig0`                         | Template           | IPv4 after first boot          | IPv6                  |
+| ---- | ----------------------------------- | ------------------ | ------------------------------ | --------------------- |
+| 9821 | IPv4 + IPv6, both with a gateway    | stock              | `169.254.40.12`, DHCP enabled  | static, applied       |
+| 9822 | IPv4 only                           | stock              | static, applied, gateway pings | link-local only       |
+| 9823 | IPv4 + IPv6                         | patched            | static, applied, gateway pings | static, gateway pings |
+| 9824 | IPv6 only                           | patched            | `169.254.x.x` (none requested) | static, applied       |
+| 9825 | IPv4 only                           | patched            | static, applied, gateway pings | link-local only       |
+| 9826 | IPv4 `198.18.0.0/15` + IPv6, verify | patched, repo file | static, applied                | static, applied       |
+| 9827 | same shape as 9826                  | stock              | `169.254.55.239`, DHCP enabled | static, applied       |
+
+The config drive of a Windows `ostype` carries Debian interfaces stanzas in
+`openstack/content/0000` (qemu-server's `cloudbase_network_eni`): an
+`iface eth0 inet static` and an `iface eth0 inet6 static` stanza for a
+dual-stack NIC. `qm cloudinit dump 9821 network` printed a different file, the
+Linux `configdrive2` format with the nameservers under `lo`. The real file came
+from loop-mounting the VM's cloud-init volume.
+
+Cause, from the Cloudbase-Init 1.1.8 source: `debiface._get_iface_blocks` starts
+a new block at every `iface` line, so the `inet6` stanza becomes a second
+`NetworkDetails` named `eth0` with its address in the IPv4 fields (the
+`continue` that used to route it into the IPv6 half was removed upstream in
+`4c80dd5`). `NetworkConfigPlugin._process_network_details` fills the missing MAC
+for both from the first adapter and keys them by MAC, so the IPv6 entry
+overwrites the IPv4 one. The log shows one "Configuring network adapter:
+Ethernet" and no error, so `cloudbase-init-completed` passed the broken clones.
+The verify suite never caught it because Windows clones got `ip=dhcp` only.
+
+The patched clones were made offline: a linked clone of 2001, its qcow2 attached
+with `qemu-nbd`, C: mounted with ntfs3 at the `sgdisk` offset,
+`cofoundry_networkconfig.py` copied into `Python\Lib\site-packages`, and the
+plugin path swapped in `cloudbase-init.conf`. 9826 used the repo's final file.
+On 9823 the addresses, `Dhcp=Disabled` on both families, and both default routes
+survived a reboot, and the plugin's registry status stayed `1` (run once). The
+new `static-network-applied` check, rendered from the TypeScript and run through
+the guest agent, passed on 9826 and failed on 9827 naming the APIPA address.
+`import cofoundry_networkconfig` exits 0 under the service's Python 3.13.
+
+Not yet done: a full build of any Windows recipe with the change, and a full
+`cf verify` run with the new `198.18.0.0/15` addressing, which takes IPv4
+reachability away from the guest for the run.
+
 ## 2026-11-20 — a stale `/dev/nbd0` failed every Windows job of a CI run
 
 Rebuild-changed run 44623195255 (main at `17cbcfb`) produced no Windows
