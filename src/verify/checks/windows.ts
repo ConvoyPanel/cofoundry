@@ -389,6 +389,50 @@ if ($got -ine $want) { exit 1 }`,
             phase: 'post-reboot',
         },
         {
+            // Convoy gives a server with both address families one ipconfig
+            // carrying both. Stock Cloudbase-Init applied only the IPv6 half,
+            // so IPv4 stayed on DHCP and the clone came up on 169.254.x.x on
+            // any network without a DHCP server; a DHCP-only verify passed it.
+            // Post-reboot, so it also proves the addresses were persisted. See
+            // verifyWindowsStaticNetwork in src/verify/clone.ts.
+            id: 'static-network-applied',
+            description:
+                "Cloudbase-Init applied the panel's static IPv4, IPv6 and nameserver",
+            script: ctx => {
+                const net = ctx.staticNetwork
+                if (!net?.ip4 || !net.gateway6) return 'exit 0'
+                return `$rc = 0
+$addrs = @(Get-NetIPAddress | Where-Object { $_.InterfaceAlias -notlike 'Loopback*' })
+foreach ($want in ${psList([net.ip4.address, net.ip6])}) {
+  if (-not ($addrs | Where-Object { $_.IPAddress -eq $want -and $_.PrefixOrigin -eq 'Manual' })) {
+    Write-Output "static address $want is not configured"
+    $rc = 1
+  }
+}
+$hops = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction SilentlyContinue | ForEach-Object { $_.NextHop })
+foreach ($want in ${psList([net.ip4.gateway, net.gateway6])}) {
+  if ($hops -notcontains $want) {
+    Write-Output "no default route via $want"
+    $rc = 1
+  }
+}
+$dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object { $_.ServerAddresses })
+if ($dns -notcontains ${psQuote(net.nameserver)}) {
+  Write-Output "nameserver ${net.nameserver} is not configured"
+  $rc = 1
+}
+$addrs | ForEach-Object { Write-Output "$($_.InterfaceAlias) $($_.IPAddress)/$($_.PrefixLength) $($_.PrefixOrigin)" }
+Get-NetIPInterface | Where-Object { $_.InterfaceAlias -notlike 'Loopback*' } |
+  ForEach-Object { Write-Output "$($_.InterfaceAlias) $($_.AddressFamily) dhcp=$($_.Dhcp)" }
+Write-Output "default routes via: $($hops -join ', ')"
+Write-Output "nameservers: $($dns -join ', ')"
+exit $rc`
+            },
+            severity: 'fail',
+            phase: 'post-reboot',
+            timeoutS: 120,
+        },
+        {
             // Win32_LogicalDisk, not Get-Volume. Get-Volume comes from the
             // Storage module and goes through the VDS/storage-provider stack,
             // which can wedge — measured hanging indefinitely on a live Server

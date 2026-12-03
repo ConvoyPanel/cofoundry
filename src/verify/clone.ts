@@ -7,7 +7,11 @@ import { addSensitiveValues, shellQuote } from '@/util.ts'
 import { captureRemote } from '@/build/remote.ts'
 import { remotePaths } from '@/build/paths.ts'
 import type { Env } from '@/env.ts'
-import type { CheckContext, Firmware } from '@/verify/checks/types.ts'
+import type {
+    CheckContext,
+    Firmware,
+    StaticNetwork,
+} from '@/verify/checks/types.ts'
 
 /**
  * Extra space added to the restored disk before first boot.
@@ -110,10 +114,20 @@ export const cloudInitSetCommand = (
     `--ciuser=${shellQuote(ciUser)} --cipassword=${shellQuote(password)} ` +
     (remoteKeyPath ? `--sshkeys=${shellQuote(remoteKeyPath)} ` : '') +
     (staticNetwork
-        ? `--ipconfig0=${shellQuote(`ip=dhcp,ip6=${staticNetwork.ip6}/64`)} ` +
+        ? `--ipconfig0=${shellQuote(ipConfig(staticNetwork))} ` +
           `--nameserver=${shellQuote(staticNetwork.nameserver)} `
         : '--ipconfig0 ip=dhcp ') +
     `--agent enabled=1`
+
+/** The `ipconfig0` value, in the shape Convoy writes (`ip=,gw=,ip6=,gw6=`). */
+export const ipConfig = (net: StaticNetwork): string =>
+    [
+        net.ip4
+            ? `ip=${net.ip4.address}/${net.ip4.prefixLength},gw=${net.ip4.gateway}`
+            : 'ip=dhcp',
+        `ip6=${net.ip6}/64`,
+        ...(net.gateway6 ? [`gw6=${net.gateway6}`] : []),
+    ].join(',')
 
 /**
  * The static half of a Linux clone's network: an address and a nameserver the
@@ -126,13 +140,7 @@ export const cloudInitSetCommand = (
  * unique-local IPv6 address beside DHCP makes the interface static without
  * taking IPv4 away from the checks, and 9.9.9.9 is a resolver the build
  * bridge's DHCP never hands out, so finding it proves the panel's value landed.
- */
-export interface StaticNetwork {
-    ip6: string
-    nameserver: string
-}
-
-/**
+ *
  * The address is unique per clone: verifies of several recipes share a bridge,
  * and a second VM holding the same address fails IPv6 duplicate-address
  * detection, which leaves the link configuring until systemd-networkd-wait-online
@@ -142,6 +150,39 @@ export const verifyStaticNetwork = (vmid: number): StaticNetwork => ({
     ip6: `fd5e:cf0:7e57::${vmid.toString(16)}`,
     nameserver: '9.9.9.9',
 })
+
+/** Usable host offsets in a /15: everything but the network, gateway, broadcast. */
+const BENCHMARK_HOSTS = 2 ** 17 - 3
+
+/**
+ * A Windows clone's network the way Convoy writes it for a server with both an
+ * IPv4 and an IPv6 address: both static, both with a gateway.
+ *
+ * Proxmox renders that as two interfaces stanzas under one name, and stock
+ * Cloudbase-Init applied only the IPv6 one. IPv4 stayed on DHCP, so clones came
+ * up on 169.254.x.x wherever no DHCP server answered, while a DHCP-only verify
+ * passed every one of them. recipes/_shared/windows/cofoundry_networkconfig.py
+ * is the fix.
+ *
+ * The IPv4 address is in 198.18.0.0/15, the benchmarking range (RFC 2544): it
+ * cannot collide with the build bridge's DHCP pool or build slots, and nothing
+ * routes it. The guest has no IPv4 reachability for the run, which no Windows
+ * check needs because every check runs over the guest agent. The host part
+ * comes from the VMID, so concurrent verifies never trip Windows' IPv4 conflict
+ * detection, which would itself fall back to 169.254.x.x.
+ */
+export const verifyWindowsStaticNetwork = (vmid: number): StaticNetwork => {
+    const offset = 2 + (vmid % BENCHMARK_HOSTS)
+    return {
+        ...verifyStaticNetwork(vmid),
+        gateway6: 'fd5e:cf0:7e57::1',
+        ip4: {
+            address: `198.${18 + (offset >> 16)}.${(offset >> 8) & 255}.${offset & 255}`,
+            prefixLength: 15,
+            gateway: '198.18.0.1',
+        },
+    }
+}
 
 export interface CloudInitSetup {
     ctx: CheckContext
@@ -232,7 +273,9 @@ export const prepareCloudInit = async (
 
     await captureRemote(env.SSH_TARGET, `qm resize ${vmid} scsi0 +${GROW_GB}G`)
 
-    const staticNetwork = isWindows ? undefined : verifyStaticNetwork(vmid)
+    const staticNetwork = isWindows
+        ? verifyWindowsStaticNetwork(vmid)
+        : verifyStaticNetwork(vmid)
 
     // --cipassword lands in the node's process list for the life of the call.
     // Acceptable here: the value is generated per run, used only by a scratch VM

@@ -5,6 +5,7 @@ import {
     autologonScript,
     cloudInitSetCommand,
     verifyStaticNetwork,
+    verifyWindowsStaticNetwork,
     parseDiskSize,
     sentinelHostname,
     sentinelPassword,
@@ -131,6 +132,24 @@ describe('cloudInitSetCommand', () => {
         expect(cmd).toContain("--ipconfig0='ip=dhcp,ip6=fd5e:cf0:7e57::2/64'")
         expect(cmd).toContain("--nameserver='9.9.9.9'")
     })
+
+    test('gives a Windows clone the dual-stack ipconfig Convoy writes', () => {
+        // Static IPv4 and IPv6 under one NIC is the shape stock Cloudbase-Init
+        // reduced to IPv6 only, leaving IPv4 on DHCP (169.254.x.x).
+        const cmd = cloudInitSetCommand(
+            9500,
+            'cfv-ab12',
+            'Administrator',
+            'pw',
+            undefined,
+            verifyWindowsStaticNetwork(9500)
+        )
+        expect(cmd).toContain(
+            "--ipconfig0='ip=198.18.37.30/15,gw=198.18.0.1," +
+                "ip6=fd5e:cf0:7e57::251c/64,gw6=fd5e:cf0:7e57::1'"
+        )
+        expect(cmd).toContain("--nameserver='9.9.9.9'")
+    })
 })
 
 describe('autologonScript', () => {
@@ -252,5 +271,31 @@ describe('verifyStaticNetwork', () => {
             verifyStaticNetwork(9501).ip6
         )
         expect(verifyStaticNetwork(9500).ip6).toBe('fd5e:cf0:7e57::251c')
+    })
+})
+
+describe('verifyWindowsStaticNetwork', () => {
+    const toInt = (ip: string): number =>
+        ip.split('.').reduce((n, octet) => n * 256 + Number(octet), 0)
+    const network = toInt('198.18.0.0')
+
+    test('gives every clone its own IPv4 address', () => {
+        // A second holder trips Windows' IPv4 conflict detection, which falls
+        // back to 169.254.x.x: the very failure the check looks for.
+        const a = verifyWindowsStaticNetwork(9500).ip4!.address
+        expect(a).toBe('198.18.37.30')
+        expect(verifyWindowsStaticNetwork(9501).ip4!.address).not.toBe(a)
+    })
+
+    test('stays a usable host in 198.18.0.0/15 for any VMID', () => {
+        for (const vmid of [100, 9500, 9999, 131_068, 131_069, 999_999_999]) {
+            const { ip4 } = verifyWindowsStaticNetwork(vmid)
+            const offset = toInt(ip4!.address) - network
+            // Not the network address, the gateway, or the broadcast address.
+            expect(offset, `vmid ${vmid}`).toBeGreaterThanOrEqual(2)
+            expect(offset, `vmid ${vmid}`).toBeLessThanOrEqual(2 ** 17 - 2)
+            expect(ip4!.gateway).toBe('198.18.0.1')
+            expect(ip4!.prefixLength).toBe(15)
+        }
     })
 })

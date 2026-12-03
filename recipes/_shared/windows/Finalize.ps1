@@ -314,6 +314,32 @@ if (-not $svc) { throw "cloudbase-init service not found after install" }
 Stop-Service -Name cloudbase-init -Force -ErrorAction SilentlyContinue
 Set-Service -Name cloudbase-init -StartupType Automatic -ErrorAction SilentlyContinue
 
+Write-Step "install the dual-stack NetworkConfigPlugin"
+# Proxmox gives a NIC with both an IPv4 and an IPv6 address two interfaces
+# stanzas under one name. The stock NetworkConfigPlugin applies only the IPv6
+# one, so IPv4 stays on DHCP and every such clone comes up on 169.254.x.x
+# (reproduced on a 2022 clone, 2026-12-03). cofoundry_networkconfig.py merges
+# the two before the stock code runs; cloudbase-init.conf below lists it in
+# place of the stock plugin. See docs/windows.md, "The clone's first boot".
+$cloudbaseHome = "C:\Program Files\Cloudbase Solutions\Cloudbase-Init"
+$networkPlugin = Find-FileOnMedia "cofoundry_networkconfig.py"
+if (-not $networkPlugin) {
+  throw "cofoundry_networkconfig.py is not on the ANSWERFILES CD (cd_files in the recipe's .pkr.hcl)"
+}
+Copy-Item -Path $networkPlugin -Force `
+  -Destination (Join-Path $cloudbaseHome "Python\Lib\site-packages\cofoundry_networkconfig.py")
+# Import it with the service's own interpreter. A module that fails to load
+# would otherwise surface only as a NetworkConfigPlugin failure on every clone.
+# Native stderr becomes an error record under "Stop" in Windows PowerShell, so
+# relax it for the one call and judge by the exit code.
+$ErrorActionPreference = "Continue"
+$importOutput = & (Join-Path $cloudbaseHome "Python\python.exe") -c "import cofoundry_networkconfig" 2>&1 | Out-String
+$importExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($importExit -ne 0) {
+  throw "cofoundry_networkconfig does not import (exit $importExit): $importOutput"
+}
+
 # ALL releases: make Cloudbase-Init delayed-auto-start.
 #
 # A clone reaches GeneralizationState=7 while OOBE is still on screen, so an
@@ -359,6 +385,10 @@ New-Item -ItemType Directory -Force -Path $cloudbaseConfDir | Out-Null
 # the plugin fails outright ([WinError 2], observed live on a 2019 clone) --
 # which cf verify's cloudbase-init-completed correctly reads as a plugin failure.
 # Re-add it only if the template ever installs Win32-OpenSSH.
+#
+# NetworkConfigPlugin is cofoundry_networkconfig's subclass, not the stock
+# class: see "install the dual-stack NetworkConfigPlugin" above. Listing the
+# stock one again brings back 169.254.x.x on every dual-stack clone.
 @"
 [DEFAULT]
 # MTUPlugin queries the DHCP server for option 26 by binding UDP/68 itself.
@@ -399,7 +429,7 @@ logfile=cloudbase-init.log
 default_log_levels=comtypes=INFO,suds=INFO,iso8601=WARN,requests=WARN
 local_scripts_path=C:\Program Files\Cloudbase Solutions\Cloudbase-Init\LocalScripts\
 metadata_services=cloudbaseinit.metadata.services.configdrive.ConfigDriveService,cloudbaseinit.metadata.services.nocloudservice.NoCloudConfigDriveService
-plugins=cloudbaseinit.plugins.common.mtu.MTUPlugin,cloudbaseinit.plugins.windows.ntpclient.NTPClientPlugin,cloudbaseinit.plugins.common.sethostname.SetHostNamePlugin,cloudbaseinit.plugins.common.setuserpassword.SetUserPasswordPlugin,cloudbaseinit.plugins.common.networkconfig.NetworkConfigPlugin,cloudbaseinit.plugins.windows.licensing.WindowsLicensingPlugin,cloudbaseinit.plugins.windows.extendvolumes.ExtendVolumesPlugin,cloudbaseinit.plugins.common.userdata.UserDataPlugin,cloudbaseinit.plugins.common.localscripts.LocalScriptsPlugin
+plugins=cloudbaseinit.plugins.common.mtu.MTUPlugin,cloudbaseinit.plugins.windows.ntpclient.NTPClientPlugin,cloudbaseinit.plugins.common.sethostname.SetHostNamePlugin,cloudbaseinit.plugins.common.setuserpassword.SetUserPasswordPlugin,cofoundry_networkconfig.NetworkConfigPlugin,cloudbaseinit.plugins.windows.licensing.WindowsLicensingPlugin,cloudbaseinit.plugins.windows.extendvolumes.ExtendVolumesPlugin,cloudbaseinit.plugins.common.userdata.UserDataPlugin,cloudbaseinit.plugins.common.localscripts.LocalScriptsPlugin
 
 [config_drive]
 types=vfat,iso
