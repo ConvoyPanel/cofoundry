@@ -256,10 +256,11 @@ describe('rebootGuest boot-id baseline', () => {
         'utf8'
     )
 
-    test('retries the baseline read instead of failing on one timeout', () => {
-        expect(guest).toMatch(/BOOT_ID_ATTEMPTS\s*=\s*[2-9]/)
+    test('retries the baseline read for the same budget as a check', () => {
         const fn = guest.slice(guest.indexOf('export const rebootGuest'))
-        expect(fn).toMatch(/attempt <= BOOT_ID_ATTEMPTS/)
+        expect(fn).toMatch(
+            /retryWithinBudget\(\s*\(\) => readBootId\([^)]*\),[^,]*,\s*TRANSPORT_BUDGET_MS/
+        )
     })
 })
 

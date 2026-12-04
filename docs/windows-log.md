@@ -10,6 +10,37 @@ build cycle is worth exactly as much as the fix that followed it.
 
 ---
 
+## 2026-12-04 — 2025 verify lost to a 70s guest-agent outage
+
+Run 47225961077 (the rebuild after #53) was the first full build and `cf verify`
+of all three Windows recipes with the dual-stack plugin and the
+`198.18.0.0/15` verify addressing. 2019 and 2022 built, verified and
+published. The 2025 build succeeded in 3h21m and the image was generalized and
+armed, but verify failed with 19 passed, 1 warned and 1 failed. The failed check,
+`wu-policy-restored`, never ran: four guest-exec attempts between 02:52:10 and
+02:53:21 UTC all timed out at the agent (`got timeout` three times,
+`guest agent is not running` once). The next check, `pagefile-restored`, passed
+at 02:53:27. `rdp-enabled` had needed three attempts a minute earlier for the
+same reason.
+
+The outage started about two minutes after Cloudbase-Init went idle. The 2022
+build was installing updates on the same node at the time. 2025 clones have
+always dropped the agent at this point: the 2026-11-20 verify retried
+`no-plaintext-build-password` and `wu-policy-restored` too, but its outages were
+short enough. The retry policy was four attempts with 5s/10s/20s backoff,
+about 35s plus the attempts themselves, sized from the ~30-35s outages of run 30868276107. This one lasted 60-70s. None of the failed calls was about the
+network: the agent channel is virtio-serial, and `static-network-applied`
+passed.
+
+Fix: `src/verify/guest.ts` now retries a transport error until 150s have
+passed instead of a fixed number of times, with backoff capped at 30s and the
+last attempt at the end of the budget. The boot-id baseline before each reboot
+uses the same budget. Once one check spends the whole budget, later checks in
+its phase get one attempt each until one of them reaches the agent, so a dead
+agent costs about 150s in total rather than 150s per check. 2025 is not yet
+rebuilt with the fix, so the CDN still serves the 2025 template without the
+dual-stack plugin.
+
 ## 2026-12-03 — dual-stack clones come up on `169.254.x.x`
 
 A Convoy user reported that a Windows clone's configured IP was replaced by

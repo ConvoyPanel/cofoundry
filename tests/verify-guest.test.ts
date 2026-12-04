@@ -8,7 +8,10 @@ import {
     guestExec,
     guestExecCommand,
     parseGuestExecResult,
+    retryWithinBudget,
     runCheck,
+    runPhase,
+    TRANSPORT_BUDGET_MS,
     transportBackoffMs,
     waitNote,
 } from '@/verify/guest.ts'
@@ -212,38 +215,106 @@ describe('transport-error retry', () => {
         firmware: 'seabios' as const,
     }
 
-    test('a check that never reaches the agent is retried, not failed outright', async () => {
-        // Unroutable target: every attempt is a transport error.
+    test('a check that never reaches the agent is retried for the whole budget', async () => {
+        // Unroutable target: every attempt is a transport error. A short
+        // budget keeps the test fast; the production value is asserted below.
+        const budgetMs = 6_000
         const started = Date.now()
         const result = await runCheck(
             'cf-invalid.invalid',
             9999,
             suite,
             check,
-            ctx
+            ctx,
+            undefined,
+            budgetMs
         )
         expect(result.status).toBe('fail')
         expect(result.detail).toContain('guest agent')
-        // Every attempt separated by its backoff, rather than one and done.
-        // Asserting the full sum (not just the first gap) is what makes this a
-        // regression guard: run 30868276107 lost a 3h windows-server-2025 build
-        // to a retry budget that expired inside a single ~30s agent outage.
-        expect(Date.now() - started).toBeGreaterThanOrEqual(
-            transportBackoffMs(1) +
-                transportBackoffMs(2) +
-                transportBackoffMs(3)
-        )
-    }, 120_000)
+        expect(result.agentUnreachable).toBe(true)
+        // Retried until the budget ran out, rather than one and done.
+        expect(Date.now() - started).toBeGreaterThanOrEqual(budgetMs)
+    }, 60_000)
 
-    test('backoff grows so the budget outlasts a typical agent outage', () => {
-        expect([1, 2, 3].map(transportBackoffMs)).toEqual([
-            5_000, 10_000, 20_000,
-        ])
-        // Agent outages on a loaded node ran ~30-35s in run 30868276107.
-        const total = [1, 2, 3].reduce(
-            (sum, n) => sum + transportBackoffMs(n),
-            0
+    test('after one check outlasts the budget, the rest get one attempt each', async () => {
+        // A dead agent must not cost the full budget per check: a Windows
+        // first-boot phase has a dozen of them, and verify runs inside the
+        // hour the build job keeps outside CF_BUILD_TIME_BUDGET_MINUTES.
+        const budgetMs = 3_000
+        const three = {
+            ...suite,
+            checks: ['a', 'b', 'c'].map(id => ({ ...check, id })),
+        }
+        const started = Date.now()
+        const results = await runPhase(
+            'cf-invalid.invalid',
+            9999,
+            three,
+            'first-boot',
+            ctx,
+            undefined,
+            undefined,
+            budgetMs
         )
-        expect(total).toBeGreaterThanOrEqual(35_000)
+        const elapsed = Date.now() - started
+        expect(results.map(r => r.agentUnreachable)).toEqual([true, true, true])
+        expect(elapsed).toBeGreaterThanOrEqual(budgetMs)
+        // Two more full budgets would put this past 3x; one attempt each
+        // against an unresolvable host costs well under one budget.
+        expect(elapsed).toBeLessThan(2 * budgetMs)
+    }, 60_000)
+
+    test('the budget outlasts the longest measured agent outage twice over', () => {
+        // Outages on windows-server-2025 clones: ~30-35s in run 30868276107,
+        // ~60-70s in run 47225961077, which lost a 3h build to a retry policy
+        // that gave up after 35s of backoff inside one outage.
+        expect(TRANSPORT_BUDGET_MS).toBeGreaterThanOrEqual(2 * 70_000)
+        expect([1, 2, 3, 4, 5].map(transportBackoffMs)).toEqual([
+            5_000, 10_000, 20_000, 30_000, 30_000,
+        ])
+    })
+})
+
+describe('retryWithinBudget', () => {
+    test('rides out an outage shorter than the budget', async () => {
+        // The agent is down for the first 600ms. The first backoff (5s) is
+        // clipped to the 1s budget, so the second call lands after the outage.
+        const started = Date.now()
+        let calls = 0
+        const result = await retryWithinBudget(
+            async () => {
+                calls++
+                return Date.now() - started >= 600
+            },
+            up => up,
+            1_000
+        )
+        expect(result).toBe(true)
+        expect(calls).toBe(2)
+    })
+
+    test('the last call starts at the end of the budget, then gives up', async () => {
+        const starts: number[] = []
+        const started = Date.now()
+        const result = await retryWithinBudget(
+            async () => {
+                starts.push(Date.now() - started)
+                return 'down'
+            },
+            r => r === 'up',
+            500
+        )
+        expect(result).toBe('down')
+        expect(starts.at(-1)!).toBeGreaterThanOrEqual(500)
+    })
+
+    test('a result accepted at once is not retried', async () => {
+        let calls = 0
+        await retryWithinBudget(
+            async () => ++calls,
+            () => true,
+            10_000
+        )
+        expect(calls).toBe(1)
     })
 })
