@@ -2,7 +2,7 @@
   "schema_version": "2",
   "name": "Cofoundry Images",
   "description": "Proxmox VM disk images built with Cofoundry",
-  "generated_at": "2026-12-04T04:12:31.591Z",
+  "generated_at": "2026-12-04T10:45:15.545Z",
   "groups": [
     {
       "id": "almalinux",
@@ -598,12 +598,12 @@
           "disks": [
             {
               "role": "system",
-              "sha256": "260412617f678073dd1047fed2e5907f328dfc8546797b22ebecec50857e9038",
+              "sha256": "dd93bad3e10f9aea38907c9b3a15abdf1b60c9f808ac4f7780e88afa408e423a",
               "slot": "scsi0",
               "format": "qcow2",
-              "file": "windows-server-2025-amd64-260412617f678073dd1047fed2e5907f328dfc8546797b22ebecec50857e9038.qcow2",
-              "url": "https://cofoundry.cdn.convoypanel.com/images/windows-server/windows-server-2025-amd64/260412617f678073dd1047fed2e5907f328dfc8546797b22ebecec50857e9038.qcow2",
-              "size": 10326638592,
+              "file": "windows-server-2025-amd64-dd93bad3e10f9aea38907c9b3a15abdf1b60c9f808ac4f7780e88afa408e423a.qcow2",
+              "url": "https://cofoundry.cdn.convoypanel.com/images/windows-server/windows-server-2025-amd64/dd93bad3e10f9aea38907c9b3a15abdf1b60c9f808ac4f7780e88afa408e423a.qcow2",
+              "size": 10447618048,
               "virtual_size": "32G",
               "options": {
                 "discard": "on"
@@ -611,11 +611,11 @@
             },
             {
               "role": "efivars",
-              "sha256": "9fcfd2b5d69874bccc1fb6b07ace7ac03125a598bde94d678b2686380a1e9ee4",
+              "sha256": "7bc41169af7a73351064136c1871c1802be9aae68c1cf656ecbc98b632cca7d6",
               "slot": "efidisk0",
               "format": "raw",
-              "file": "windows-server-2025-amd64-9fcfd2b5d69874bccc1fb6b07ace7ac03125a598bde94d678b2686380a1e9ee4.efivars.raw",
-              "url": "https://cofoundry.cdn.convoypanel.com/images/windows-server/windows-server-2025-amd64/9fcfd2b5d69874bccc1fb6b07ace7ac03125a598bde94d678b2686380a1e9ee4.efivars.raw",
+              "file": "windows-server-2025-amd64-7bc41169af7a73351064136c1871c1802be9aae68c1cf656ecbc98b632cca7d6.efivars.raw",
+              "url": "https://cofoundry.cdn.convoypanel.com/images/windows-server/windows-server-2025-amd64/7bc41169af7a73351064136c1871c1802be9aae68c1cf656ecbc98b632cca7d6.efivars.raw",
               "size": 540672,
               "options": {
                 "efitype": "4m",
@@ -627,7 +627,7 @@
           "display": "Windows Server 2025 Datacenter",
           "arch": "amd64",
           "suggested_vmid": 2002,
-          "built_at": "2026-11-20T20:05:52Z",
+          "built_at": "2026-12-04T10:23:42Z",
           "hardware": {
             "agent": 1,
             "bios": "ovmf",
