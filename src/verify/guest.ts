@@ -210,6 +210,8 @@ export interface CheckResult {
     detail: string
     output: string
     durationMs: number
+    /** The check never ran: the agent stayed unreachable for the whole budget. */
+    agentUnreachable?: boolean
 }
 
 const evaluate = (
@@ -229,40 +231,56 @@ const evaluate = (
 }
 
 /**
- * Attempts allowed when the agent never answers. A transport error means the
- * check did not run, which is categorically different from a check that ran and
- * failed — reporting it as a failure invents defects out of node load. Observed
- * directly: identical checks passed, then timed out, on a node at load 5 with
- * three concurrent builds, then passed again.
+ * Wall-clock time one check, or the boot-id baseline, may spend waiting out an
+ * unresponsive agent. A transport error means the check did not run, which is
+ * categorically different from a check that ran and failed — reporting it as a
+ * failure invents defects out of node load. Observed directly: identical checks
+ * passed, then timed out, on a node at load 5 with three concurrent builds,
+ * then passed again.
+ *
+ * Sized from the outages themselves rather than picked round, and as time, not
+ * an attempt count, because a failed attempt itself takes anywhere from under a
+ * second to `qm`'s own timeout. Measured outages on windows-server-2025 clones:
+ * ~30-35s in run 30868276107, under concurrent-build load, and ~60-70s in run
+ * 47225961077, where `wu-policy-restored` spent four attempts and 35s of
+ * backoff inside one outage about two minutes after Cloudbase-Init went idle;
+ * the very next check passed. 150s is twice the longest of those.
  *
  * Only transport errors are retried, never a real non-zero exit, and every
  * check is a read-only observation, so re-running one is free of side effects.
+ * Only the failing path pays this.
  */
-const TRANSPORT_ATTEMPTS = 4
-// Losing the boot-id baseline aborts the entire verify rather than one check,
-// and it is read at the busiest moment in the run (right after autologon is
-// armed), so it gets the same budget.
-const BOOT_ID_ATTEMPTS = 4
+export const TRANSPORT_BUDGET_MS = 150_000
 
-/**
- * Backoff before retry `attempt` (1-based): 5s, 10s, 20s.
- *
- * Sized from the outages themselves rather than picked round. In run
- * 30868276107 the windows-server-2025 leg logged `QEMU guest agent is not
- * running` in runs of three-to-four polls spanning ~30-35s before the agent
- * came back — e.g. 05:23:59/05:24:09/05:24:18, answering again by 05:24:31.
- * The previous policy (two attempts, a flat 5s apart) covered ~13s, so it was
- * structurally incapable of riding out a typical outage: the two checks that
- * sank that run, `no-plaintext-build-password` and `shell-session-present`,
- * each burned both attempts inside one 30s window and were reported as image
- * defects. Three retries spanning ~35s covers the observed distribution.
- *
- * Only the failing path pays this, and only transport errors reach it.
- */
+/** Backoff before retry `attempt` (1-based): 5s, 10s, 20s, then 30s. */
 export const transportBackoffMs = (attempt: number): number =>
-    5_000 * 2 ** (attempt - 1)
+    Math.min(5_000 * 2 ** (attempt - 1), 30_000)
 
 const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
+
+/**
+ * Call `attempt` until `done` accepts its result or `budgetMs` has passed,
+ * backing off between calls. The final sleep is clipped to the budget, so the
+ * last call starts at the budget's end: any outage shorter than the budget is
+ * ridden out. Returns the last result either way; the caller judges it.
+ */
+export const retryWithinBudget = async <T>(
+    attempt: () => Promise<T>,
+    done: (result: T) => boolean,
+    budgetMs: number,
+    onRetry?: (result: T, backoffMs: number, startedMs: number) => void
+): Promise<T> => {
+    const started = Date.now()
+    for (let n = 1; ; n++) {
+        const result = await attempt()
+        if (done(result)) return result
+        const left = budgetMs - (Date.now() - started)
+        if (left <= 0) return result
+        const backoff = Math.min(transportBackoffMs(n), left)
+        onRetry?.(result, backoff, started)
+        await sleep(backoff)
+    }
+}
 
 export const runCheck = async (
     target: string,
@@ -270,29 +288,31 @@ export const runCheck = async (
     suite: CheckSuite,
     check: GuestCheck,
     ctx: CheckContext,
-    onWait?: WaitReporter
+    onWait?: WaitReporter,
+    transportBudgetMs = TRANSPORT_BUDGET_MS
 ): Promise<CheckResult> => {
     const started = Date.now()
-    let res: GuestExecResult = { exitCode: null, stdout: '', stderr: '' }
-    for (let attempt = 1; attempt <= TRANSPORT_ATTEMPTS; attempt++) {
-        res = await guestExec(
-            target,
-            vmid,
-            suite.shell,
-            renderScript(check, ctx),
-            check.timeoutS ?? 60
-        )
-        if (!res.transportError) break
-        if (attempt < TRANSPORT_ATTEMPTS) {
-            const backoff = transportBackoffMs(attempt)
+    const res = await retryWithinBudget(
+        () =>
+            guestExec(
+                target,
+                vmid,
+                suite.shell,
+                renderScript(check, ctx),
+                check.timeoutS ?? 60
+            ),
+        r => !r.transportError,
+        transportBudgetMs,
+        (r, backoff, retryStarted) =>
             onWait?.(
-                `${check.id}: ${describeGuestOutage(res.transportError).phrase}, ` +
-                    `retrying in ${Math.round(backoff / 1000)}s ` +
-                    `(attempt ${attempt + 1} of ${TRANSPORT_ATTEMPTS})`
+                waitNote(
+                    `${check.id}: ${describeGuestOutage(r.transportError ?? '').phrase}, ` +
+                        `retrying in ${Math.round(backoff / 1000)}s`,
+                    retryStarted,
+                    transportBudgetMs / 1000
+                )
             )
-            await sleep(backoff)
-        }
-    }
+    )
     const { ok, detail } = evaluate(check, res)
     return {
         id: check.id,
@@ -303,6 +323,7 @@ export const runCheck = async (
             [res.stdout, res.stderr].filter(Boolean).join('\n')
         ),
         durationMs: Date.now() - started,
+        ...(res.transportError ? { agentUnreachable: true } : {}),
     }
 }
 
@@ -313,11 +334,26 @@ export const runPhase = async (
     phase: CheckPhase,
     ctx: CheckContext,
     onResult?: (result: CheckResult) => void,
-    onWait?: WaitReporter
+    onWait?: WaitReporter,
+    transportBudgetMs = TRANSPORT_BUDGET_MS
 ): Promise<CheckResult[]> => {
     const results: CheckResult[] = []
+    let budgetMs = transportBudgetMs
     for (const check of checksForPhase(suite, phase)) {
-        const result = await runCheck(target, vmid, suite, check, ctx, onWait)
+        const result = await runCheck(
+            target,
+            vmid,
+            suite,
+            check,
+            ctx,
+            onWait,
+            budgetMs
+        )
+        // A check that spent the whole budget without reaching the agent has
+        // already failed the run. Until a check reaches it again, give the
+        // rest one attempt each: a guest whose agent has died then reports in
+        // seconds per check instead of spending the job's time limit on them.
+        budgetMs = result.agentUnreachable ? 0 : transportBudgetMs
         onResult?.(result)
         results.push(result)
     }
@@ -462,25 +498,29 @@ export const rebootGuest = async (
     // because one guest-exec timed out while the guest was busy arming
     // autologon. Windows guest agents go unresponsive under load constantly --
     // every phase of this file already assumes that -- so the one call that
-    // could not tolerate it discarded a 1h16m build's validation.
-    let before = ''
-    for (let attempt = 1; attempt <= BOOT_ID_ATTEMPTS && !before; attempt++) {
-        if (attempt > 1) {
+    // could not tolerate it discarded a 1h16m build's validation. It is read
+    // right after autologon is armed, the busiest moment in the run, and losing
+    // it aborts the verify rather than one check, so it gets the same budget.
+    const before = await retryWithinBudget(
+        () => readBootId(target, vmid, shell),
+        id => id !== '',
+        TRANSPORT_BUDGET_MS,
+        (_id, backoff, retryStarted) =>
             // readBootId collapses "the agent never answered" and "it answered
             // with nothing" into an empty string, so say only what was seen.
             onWait?.(
-                `no boot id yet, retrying before the reboot ` +
-                    `(attempt ${attempt} of ${BOOT_ID_ATTEMPTS})`
+                waitNote(
+                    `no boot id yet, retrying before the reboot in ${Math.round(backoff / 1000)}s`,
+                    retryStarted,
+                    TRANSPORT_BUDGET_MS / 1000
+                )
             )
-            await sleep(transportBackoffMs(attempt - 1))
-        }
-        before = await readBootId(target, vmid, shell)
-    }
+    )
     // Without a baseline there is nothing to compare against, and "the agent
     // answers" would pass on the boot we are already on. Fail loudly instead.
     if (!before)
         throw new Error(
-            `could not read a boot id before rebooting the guest (${BOOT_ID_ATTEMPTS} attempts)`
+            `could not read a boot id before rebooting the guest within ${fmtElapsed(TRANSPORT_BUDGET_MS)}`
         )
     // The reboot races the reply; a transport error here is expected, not fatal.
     await guestExec(target, vmid, shell, REBOOT_SCRIPT[shell], 30)

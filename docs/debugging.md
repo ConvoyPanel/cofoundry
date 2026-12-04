@@ -164,13 +164,17 @@ Length -Sum` returns **0 for an ACL-protected populated tree**, identically to
 The same trap has a scheduling flavour: **"the check failed" and "the check never
 ran" are different states, and a retry budget is what keeps them apart.**
 `src/verify/guest.ts` retries only transport errors, never a real non-zero exit —
-but a budget too short to outlast the outage collapses the two states anyway. A
-3h windows-server-2025 build was lost that way: `QEMU guest agent is not running`
-came in runs of ~30–35s under concurrent-build load, and a policy of two attempts
-a flat 5s apart covered ~13s, so two checks burned both attempts inside one outage
-and were reported as image defects. Size a retry budget from the measured outage,
-not from a round number — the backoff is now 5s/10s/20s, asserted against that
-reasoning in `tests/verify-guest.test.ts`.
+but a budget too short to outlast the outage collapses the two states anyway.
+3h windows-server-2025 builds have been lost that way twice: agent outages on a
+settling 2025 clone run from ~30s to ~70s, and each time the retry policy gave up
+inside one of them, so a check that never ran was reported as an image defect.
+Size a retry budget from the measured outage, not from a round number, and as
+wall-clock time rather than an attempt count, because a failed attempt can take
+anywhere from under a second to `qm`'s own timeout. A check now keeps retrying a
+transport error for 150s, twice the longest outage measured, asserted in
+`tests/verify-guest.test.ts`. The boot-id baseline before a reboot gets the same
+budget. A long budget makes a dead agent expensive, so once one check spends all
+of it, the rest of its phase get one attempt each until one reaches the agent.
 
 ## 8. Guard every fix, and negative-control every guard
 
